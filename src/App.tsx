@@ -47,6 +47,33 @@ const viewToPath = (view: NavDestination): string => {
   return view === 'home' ? '/' : `/${view}`;
 };
 
+const ChatTranscript: React.FC<{ messages: ChatMessage[] }> = ({ messages }) => {
+  const visibleMessages = messages.slice(-6);
+  if (visibleMessages.length === 0) return null;
+
+  return (
+    <div
+      aria-live="polite"
+      aria-label="سجل محادثة رامونا"
+      className="pointer-events-auto w-full max-w-xl mx-auto px-3 sm:px-4 mb-2 max-h-[30svh] overflow-y-auto space-y-1.5"
+    >
+      {visibleMessages.map((message) => (
+        <div
+          key={message.id}
+          className={`rounded-2xl px-3 py-2 text-sm leading-6 backdrop-blur-md border ${
+            message.sender === 'user'
+              ? 'ml-8 bg-purple-950/55 border-purple-300/15 text-white/85'
+              : 'mr-8 bg-slate-950/70 border-cyan-200/15 text-white'
+          }`}
+        >
+          <span className="sr-only">{message.sender === 'user' ? 'أنت' : 'رامونا'}: </span>
+          {message.text}
+        </div>
+      ))}
+    </div>
+  );
+};
+
 export default function App() {
   const [adultConsentGranted, setAdultConsentGranted] = useState(false);
   const [voiceMuted, setVoiceMuted] = useState(() => {
@@ -154,10 +181,13 @@ export default function App() {
     // Movement commands are handled by the room controller, not fabricated as
     // AI dialogue. The graph exposes 1,000+ deterministic floor points plus
     // semantic bed/sofa approach points.
-    const movementQuery = query.trim().toLowerCase();
+    const movementQuery = query.trim().toLowerCase()
+      .normalize('NFKC')
+      .replace(/[إأآ]/g, 'ا')
+      .replace(/\s+/g, ' ');
     let pointId: string | null = null;
-    if (/(?:سرير|الفراش|bed)/i.test(movementQuery)) pointId = 'bed-primary-approach';
-    else if (/(?:كنبة|أريكة|sofa|couch)/i.test(movementQuery)) pointId = 'sofa-main-approach';
+    if (/(?:سرير|فراش|نام|نوم|استلق|تمد(?:د|دي|دوا)|bed)/i.test(movementQuery)) pointId = 'bed-primary-approach';
+    else if (/(?:كنبة|اريكة|اجلس|جلس|اقعد|قعد|sofa|couch)/i.test(movementQuery)) pointId = 'sofa-main-approach';
     else {
       const pointMatch = movementQuery.match(/(?:نقطة|point)\s*[-_#]?\s*(\d{1,4})/i);
       if (pointMatch) pointId = `floor-${pointMatch[1].padStart(4, '0')}`;
@@ -494,6 +524,7 @@ export default function App() {
                 isComposerFocused ? 'pb-1 sm:pb-3' : 'pb-16 sm:pb-20 md:pb-3'
               }`}
             >
+              <ChatTranscript messages={chats[currentChatId] || []} />
               <InteractionBar
                 onSendMessage={handleCompanionInteraction}
                 onToggleVoice={handleToggleVoice}

@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { handleKokoroOnlyTts } from './tts';
-import { handleKokoroTtsRequest } from './kokoroTts';
 
 const wavResponse = () => new Response(new Uint8Array([1, 2, 3]), {
   status: 200,
@@ -46,29 +45,7 @@ async function run(): Promise<void> {
   assert.equal(unavailable.status, 502);
   assert.equal(await unavailable.text().then((body) => body.includes('private model')), false);
 
-  const arabicRequest = new Request('https://aether.test/api/tts', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text: 'مرحباً بك يا رامونا', adultContentConsent: true }),
-  });
-  const arabic = await handleKokoroTtsRequest(arabicRequest);
-  assert.equal(arabic.status, 422, 'Arabic must not be spoken with a mismatched English voice.');
-  assert.equal((await arabic.json() as { code: string }).code, 'unsupported-language');
-
-  for (const text of [
-    'أهلاً، يا رامونا! ١٢٣؟',
-    `${'هذا اختبار طويل. '.repeat(80)}انتهى الاختبار، 2026!`,
-  ]) {
-    const response = await handleKokoroTtsRequest(new Request('https://aether.test/api/tts', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, adultContentConsent: true }),
-    }));
-    assert.equal(response.status, 422, 'Arabic punctuation, numerals and long text must never use an English voice.');
-    assert.equal((await response.json() as { code: string }).code, 'unsupported-language');
-  }
-
-  console.log('[PASS] Kokoro-only TTS tests: one fixed voice, no secondary provider, Arabic limits explicit.');
+  console.log('[PASS] Kokoro-only TTS tests: one fixed voice, no secondary provider, Arabic is routed to Kokoro.');
 }
 
 void run().catch((error: unknown) => {

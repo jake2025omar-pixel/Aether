@@ -106,7 +106,13 @@ export const RoomEnvironment3D: React.FC<RoomEnvironment3DProps> = ({
   const targetLookPosRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 1.25, 2.7));
   const interactionClickRef = useRef<((clientX: number, clientY: number) => boolean) | null>(null);
   const navigationGraphRef = useRef<RoomNavigationGraph | null>(null);
-  const restPoseRequestRef = useRef<{ pose: 'SITTING' | 'LYING'; position: THREE.Vector3; surfaceY: number; faceYaw: number } | null>(null);
+  const restPoseRequestRef = useRef<{
+    pose: 'SITTING' | 'LYING';
+    position: THREE.Vector3;
+    anchorPosition: THREE.Vector3;
+    surfaceY: number;
+    faceYaw: number;
+  } | null>(null);
   const hasDraggedRef = useRef(false);
 
   stateRef.current = companionState;
@@ -181,10 +187,24 @@ export const RoomEnvironment3D: React.FC<RoomEnvironment3DProps> = ({
             : graphPoint.kind === 'SOFA_APPROACH'
               ? navigationGraphRef.current?.interactionPoints.find((point) => point.kind === 'SOFA_SIT')
               : null;
+          const anchorPosition = finalPosePoint
+            ? finalPosePoint.position.clone().setY(0)
+            : graphPoint.position.clone().setY(0);
+          // Keep the seated pelvis just inside the cushion; a large forward
+          // offset makes the avatar look as if it is sitting in front of the sofa.
+          if (finalPosePoint?.kind === 'SOFA_SIT') {
+            const facing = new THREE.Vector3(
+              Math.sin(finalPosePoint.faceDirection ?? 0),
+              0,
+              Math.cos(finalPosePoint.faceDirection ?? 0),
+            );
+            anchorPosition.addScaledVector(facing, 0.08);
+          }
           restPoseRequestRef.current = finalPosePoint
             ? {
               pose: finalPosePoint.kind === 'BED_LIE' ? 'LYING' : 'SITTING',
               position: graphPoint.position.clone().setY(0),
+              anchorPosition,
               surfaceY: finalPosePoint.position.y,
               faceYaw: finalPosePoint.faceDirection ?? graphPoint.faceDirection ?? 0,
             }
@@ -358,7 +378,13 @@ export const RoomEnvironment3D: React.FC<RoomEnvironment3DProps> = ({
     let bedMarker: THREE.Mesh | null = null;
     let sofaMarker: THREE.Mesh | null = null;
     let navigationSurfaceMeshes: THREE.Object3D[] = [];
-    let pendingRestPose: { pose: 'SITTING' | 'LYING'; position: THREE.Vector3; surfaceY: number; faceYaw: number } | null = null;
+    let pendingRestPose: {
+      pose: 'SITTING' | 'LYING';
+      position: THREE.Vector3;
+      anchorPosition: THREE.Vector3;
+      surfaceY: number;
+      faceYaw: number;
+    } | null = null;
 
     const interactionRaycaster = new THREE.Raycaster();
     const interactionPointer = new THREE.Vector2();
@@ -486,7 +512,11 @@ export const RoomEnvironment3D: React.FC<RoomEnvironment3DProps> = ({
           const towardRoomCenter = new THREE.Vector3(-bedCenterPoint.x, 0, -bedCenterPoint.z);
           if (towardRoomCenter.lengthSq() < 0.01) towardRoomCenter.set(0, 0, 1);
           towardRoomCenter.normalize();
-          const bedSurfaceNode = bedRoot.getObjectByName('AetherBed_FittedSheet')
+          // Use the visible sleep surface. Using the fitted sheet here placed
+          // the avatar below the duvet, making the body appear to penetrate or
+          // disappear into the bed from low camera angles.
+          const bedSurfaceNode = bedRoot.getObjectByName('AetherBed_Duvet')
+            || bedRoot.getObjectByName('AetherBed_FittedSheet')
             || bedRoot.getObjectByName('AetherBed_Mattress');
           const bedSurfaceBounds = bedSurfaceNode
             ? new THREE.Box3().setFromObject(bedSurfaceNode)
@@ -571,7 +601,19 @@ export const RoomEnvironment3D: React.FC<RoomEnvironment3DProps> = ({
             const obstacles = movementObstacleBoxes.map((bounds) => bounds.clone().expandByVector(new THREE.Vector3(0.28, 0.18, 0.28)));
             const pathBlocked = Array.from({ length: 32 }, (_, step) => from.clone().lerp(to, (step + 1) / 32)).some((point) => obstacles.some((obstacle) => obstacle.containsPoint(point)));
             if (pathBlocked) return true;
-            pendingRestPose = { pose: interaction.pose, position: to, surfaceY: interaction.surfaceY, faceYaw: interaction.faceYaw };
+            const finalPosePoint = navigationGraphRef.current?.interactionPoints.find((point) =>
+              point.kind === (interaction.pose === 'LYING' ? 'BED_LIE' : 'SOFA_SIT'));
+            const anchorPosition = finalPosePoint?.position.clone().setY(0) || to.clone();
+            if (interaction.pose === 'SITTING') {
+              anchorPosition.add(new THREE.Vector3(Math.sin(interaction.faceYaw), 0, Math.cos(interaction.faceYaw)).multiplyScalar(0.08));
+            }
+            pendingRestPose = {
+              pose: interaction.pose,
+              position: to,
+              anchorPosition,
+              surfaceY: interaction.surfaceY,
+              faceYaw: interaction.faceYaw,
+            };
             rig.navigateTo(to, interaction.faceYaw);
             if (interaction.pose === 'LYING' && bedMarker) bedMarker.visible = true;
             if (interaction.pose === 'SITTING' && sofaMarker) sofaMarker.visible = true;
@@ -886,7 +928,12 @@ export const RoomEnvironment3D: React.FC<RoomEnvironment3DProps> = ({
             pendingRestPose.position.z,
           ));
           if (distance < 0.16) {
-            companionRigRef.current.setRestPose(pendingRestPose.pose, pendingRestPose.surfaceY, pendingRestPose.faceYaw);
+            companionRigRef.current.setRestPose(
+              pendingRestPose.pose,
+              pendingRestPose.surfaceY,
+              pendingRestPose.faceYaw,
+              pendingRestPose.anchorPosition,
+            );
             pendingRestPose = null;
           }
         }
@@ -898,7 +945,12 @@ export const RoomEnvironment3D: React.FC<RoomEnvironment3DProps> = ({
             request.position.z,
           ));
           if (distance < 0.22) {
-            companionRigRef.current.setRestPose(request.pose, request.surfaceY, request.faceYaw);
+            companionRigRef.current.setRestPose(
+              request.pose,
+              request.surfaceY,
+              request.faceYaw,
+              request.anchorPosition,
+            );
             restPoseRequestRef.current = null;
           }
         }

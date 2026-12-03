@@ -122,6 +122,8 @@ export class CompanionRig {
   private restPose: CompanionRestPose = 'STANDING';
   private restPoseSurfaceY = 0;
   private restPoseYaw: number | null = null;
+  private restPoseAnchorTarget: THREE.Vector3 | null = null;
+  private readonly restPoseAnchorOffset = new THREE.Vector3();
   private motionEnabled = true;
   private targetViseme: number = 0; // 0 to 1
   private displayedViseme: number = 0;
@@ -442,10 +444,18 @@ export class CompanionRig {
     this.performanceDirector.navigateTo(target, faceYaw);
   }
 
-  public setRestPose(pose: CompanionRestPose, surfaceY = 0, faceYaw?: number): void {
+  public setRestPose(
+    pose: CompanionRestPose,
+    surfaceY = 0,
+    faceYaw?: number,
+    anchorPosition?: THREE.Vector3,
+  ): void {
     this.restPose = pose;
     this.restPoseSurfaceY = Math.max(0, surfaceY);
     this.restPoseYaw = typeof faceYaw === 'number' ? faceYaw : this.restPoseYaw;
+    this.restPoseAnchorTarget = pose === 'STANDING'
+      ? null
+      : anchorPosition?.clone().setY(0) || this.root.position.clone().setY(0);
     if (pose === 'STANDING') {
       this.restPoseSurfaceY = 0;
       this.restPoseYaw = null;
@@ -523,17 +533,34 @@ export class CompanionRig {
 
     // Apply locomotion to the visible rig. The controller owns navigation,
     // while this root owns the rendered world transform.
-    this.root.position.x = frame.locomotion.worldPosition.x;
-    const targetPoseY = this.restPose === 'LYING' ? this.restPoseSurfaceY : 0;
+    const locomotionPosition = frame.locomotion.worldPosition;
+    const targetAnchorOffset = this.restPoseAnchorTarget
+      ? this.restPoseAnchorTarget.clone().sub(locomotionPosition).setY(0)
+      : new THREE.Vector3();
+    this.restPoseAnchorOffset.x = THREE.MathUtils.damp(this.restPoseAnchorOffset.x, targetAnchorOffset.x, 8, frameDelta);
+    this.restPoseAnchorOffset.z = THREE.MathUtils.damp(this.restPoseAnchorOffset.z, targetAnchorOffset.z, 8, frameDelta);
+    this.root.position.x = locomotionPosition.x + this.restPoseAnchorOffset.x;
+    // The lying pivot is at the avatar's feet. A small contact offset keeps the
+    // torso on top of the sheet/duvet instead of sinking into the mattress.
+    const targetPoseY = this.restPose === 'LYING'
+      ? this.restPoseSurfaceY + 0.16
+      : 0;
     this.root.position.y = THREE.MathUtils.damp(this.root.position.y, targetPoseY, 8, frameDelta);
-    this.root.position.z = frame.locomotion.worldPosition.z;
+    this.root.position.z = locomotionPosition.z + this.restPoseAnchorOffset.z;
     this.root.rotation.y = frame.locomotion.bodyYaw;
     if (this.restPoseYaw !== null) {
       const yawDelta = THREE.MathUtils.euclideanModulo(this.restPoseYaw - this.root.rotation.y + Math.PI, Math.PI * 2) - Math.PI;
       this.root.rotation.y += THREE.MathUtils.damp(0, yawDelta, 7, frameDelta);
     }
-    const targetRootTilt = this.restPose === 'LYING' ? -Math.PI / 2 : 0;
+    // A perfectly locked -90° root makes the avatar read like a rigid prop.
+    // Keep the back aligned to the mattress while adding a nearly imperceptible
+    // breathing roll/settle so the resting body remains visibly alive.
+    const targetRootTilt = this.restPose === 'LYING'
+      ? -Math.PI / 2 + Math.sin(elapsedTime * 0.35) * 0.018
+      : 0;
     this.root.rotation.x = THREE.MathUtils.damp(this.root.rotation.x, targetRootTilt, 7, frameDelta);
+    const targetRestRoll = this.restPose === 'LYING' ? Math.sin(elapsedTime * 0.42) * 0.012 : 0;
+    this.root.rotation.z = THREE.MathUtils.damp(this.root.rotation.z, targetRestRoll, 4.5, frameDelta);
 
     // 4. VRM Character Kinematics & Full-Body Performance
     if (this.isVrm && this.vrmInstance) {
@@ -596,14 +623,24 @@ export class CompanionRig {
       if (this.vrmHipsBone) {
         const targetHipsZ = this.vrmHipsRest.z +
           (frame.posture.hipTiltZ + frame.posture.bodySway.z) * motion;
-        const targetHipsY = this.vrmHipsRest.y +
+        const targetHipYawY = this.vrmHipsRest.y +
           frame.posture.hipYawY * motion;
 
         this.vrmHipsBone.rotation.z = THREE.MathUtils.damp(this.vrmHipsBone.rotation.z, targetHipsZ, 3.2, frameDelta);
-        this.vrmHipsBone.rotation.y = THREE.MathUtils.damp(this.vrmHipsBone.rotation.y, targetHipsY, 3.0, frameDelta);
+        this.vrmHipsBone.rotation.y = THREE.MathUtils.damp(this.vrmHipsBone.rotation.y, targetHipYawY, 3.0, frameDelta);
         this.vrmHipsBone.position.x = this.vrmHipsRestPosition.x + frame.posture.bodySway.x * motion;
         // Strictly preserve exact natural vertical hip height - zero sinking into the floor!
-        this.vrmHipsBone.position.y = this.vrmHipsRestPosition.y;
+        const targetHipsY = this.restPose === 'SITTING'
+          ? THREE.MathUtils.clamp(this.restPoseSurfaceY - 0.12, 0.42, 0.82)
+          : this.restPose === 'LYING'
+            ? this.vrmHipsRestPosition.y + 0.015
+            : this.vrmHipsRestPosition.y;
+        this.vrmHipsBone.position.y = THREE.MathUtils.damp(
+          this.vrmHipsBone.position.y,
+          targetHipsY,
+          8.0,
+          frameDelta,
+        );
         this.vrmHipsBone.position.z = this.vrmHipsRestPosition.z;
       }
 
@@ -613,9 +650,11 @@ export class CompanionRig {
 
       if (this.vrmSpineBone) {
         const targetSpineX = this.vrmSpineRest.x +
-          (frame.respiration.spineExpansion + frame.posture.spineCurve.x + this.animationFrame.torso.lean + actionOffsets.torso.x * actionWeight) * motion;
+          (frame.respiration.spineExpansion + frame.posture.spineCurve.x + this.animationFrame.torso.lean + actionOffsets.torso.x * actionWeight
+            + (this.restPose === 'LYING' ? 0.065 : 0)) * motion;
         const targetSpineZ = this.vrmSpineRest.z +
-          (frame.posture.spineCurve.z + this.animationFrame.torso.lean * 0.4 + actionOffsets.torso.z * actionWeight) * motion;
+          (frame.posture.spineCurve.z + this.animationFrame.torso.lean * 0.4 + actionOffsets.torso.z * actionWeight
+            + (this.restPose === 'LYING' ? 0.035 : 0)) * motion;
 
         this.vrmSpineBone.rotation.x = THREE.MathUtils.damp(this.vrmSpineBone.rotation.x, targetSpineX, 3.5, frameDelta);
         this.vrmSpineBone.rotation.z = THREE.MathUtils.damp(this.vrmSpineBone.rotation.z, targetSpineZ, 3.0, frameDelta);
@@ -624,9 +663,10 @@ export class CompanionRig {
       // Chest & Upper Chest
       if (this.vrmChestBone) {
         const targetChestX = this.vrmChestRest.x +
-          (frame.respiration.chestExpansion + frame.posture.chestOrientation.x) * motion;
+          (frame.respiration.chestExpansion + frame.posture.chestOrientation.x
+            + (this.restPose === 'LYING' ? -0.045 : 0)) * motion;
         const targetChestZ = this.vrmChestRest.z +
-          frame.posture.chestOrientation.z * motion;
+          (frame.posture.chestOrientation.z + (this.restPose === 'LYING' ? -0.06 : 0)) * motion;
 
         this.vrmChestBone.rotation.x = THREE.MathUtils.damp(this.vrmChestBone.rotation.x, targetChestX, 4.0, frameDelta);
         this.vrmChestBone.rotation.z = THREE.MathUtils.damp(this.vrmChestBone.rotation.z, targetChestZ, 3.5, frameDelta);
@@ -746,7 +786,7 @@ export class CompanionRig {
         this.vrmLeftUpperLeg.rotation.x = THREE.MathUtils.damp(
           this.vrmLeftUpperLeg.rotation.x,
           this.leftUpperLegRest.x + lLeg.upperLeg.x * motion
-            + (this.restPose === 'SITTING' ? -0.92 : 0),
+            + (this.restPose === 'SITTING' ? -1.08 : this.restPose === 'LYING' ? 0.14 : 0),
           7.0,
           frameDelta
         );
@@ -755,7 +795,7 @@ export class CompanionRig {
         this.vrmLeftLowerLeg.rotation.x = THREE.MathUtils.damp(
           this.vrmLeftLowerLeg.rotation.x,
           this.leftLowerLegRest.x + lLeg.lowerLeg.x * motion
-            + (this.restPose === 'SITTING' ? 1.42 : 0),
+            + (this.restPose === 'SITTING' ? 1.62 : this.restPose === 'LYING' ? -0.30 : 0),
           7.0,
           frameDelta
         );
@@ -776,7 +816,7 @@ export class CompanionRig {
         this.vrmRightUpperLeg.rotation.x = THREE.MathUtils.damp(
           this.vrmRightUpperLeg.rotation.x,
           this.rightUpperLegRest.x + rLeg.upperLeg.x * motion
-            + (this.restPose === 'SITTING' ? -0.92 : 0),
+            + (this.restPose === 'SITTING' ? -1.08 : this.restPose === 'LYING' ? 0.11 : 0),
           7.0,
           frameDelta
         );
@@ -785,7 +825,7 @@ export class CompanionRig {
         this.vrmRightLowerLeg.rotation.x = THREE.MathUtils.damp(
           this.vrmRightLowerLeg.rotation.x,
           this.rightLowerLegRest.x + rLeg.lowerLeg.x * motion
-            + (this.restPose === 'SITTING' ? 1.42 : 0),
+            + (this.restPose === 'SITTING' ? 1.62 : this.restPose === 'LYING' ? -0.26 : 0),
           7.0,
           frameDelta
         );

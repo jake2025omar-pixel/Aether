@@ -59,8 +59,9 @@ const measured = FurnitureLayoutEngine.extractAndOrganize(room, {
 });
 assert.equal(measured.success, true, 'room assets should be measured without cloning or re-layout');
 assert.equal(measured.validationReport.passed, true, measured.validationReport.checks.map((check) => `${check.name}: ${check.details}`).join('\n'));
-for (const id of ['bed_primary', 'lounge_sofa', 'reading_chair', 'sliding_wardrobe', 'lounge_table', 'floor_lamp', 'indoor_plant']) {
+for (const id of ['bed_primary', 'lounge_sofa', 'reading_chair', 'sliding_wardrobe', 'floor_lamp', 'indoor_plant']) {
   assert.ok(measured.items.some((item) => item.id === id), `expected measured furniture item ${id}`);
 }
+assert.equal(measured.items.some((item) => item.id === 'lounge_table'), false, 'the sofa approach table must remain removed');
 console.log(`✓ Generated/reused furniture passes room-bound, floor-contact, clearance, and collision checks (${measured.items.length} measured objects).`);
 console.log('=== ALL ROOM EXPERIENCE TESTS PASSED ===');

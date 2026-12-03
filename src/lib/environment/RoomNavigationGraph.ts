@@ -60,6 +60,10 @@ function makeSurfacePoints(surface: NavigationSurfaceSpec): RoomNavigationPoint[
     for (const side of [-0.32, 0.32]) {
       const position = center.clone();
       position.x += side * Math.min(size.x, 1.8);
+      // The rig's lying pose rotates the standing avatar around its feet. Place
+      // that pivot toward the room-facing end so the full body spans the
+      // mattress instead of leaving the legs at its centre.
+      position.addScaledVector(facing, Math.min(0.68, size.z * 0.26));
       position.y = surface.surfaceY + 0.035;
       points.push({
         id: `${surface.id}-lie-${side < 0 ? 'left' : 'right'}`,

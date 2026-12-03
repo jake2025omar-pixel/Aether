@@ -5,7 +5,7 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 import { AETHER_COMPANION_SYSTEM_PROMPT } from './server/companionSystemPrompt';
-import { handleTtsWithFallback } from './server/ttsFallback';
+import { handleKokoroOnlyTts } from './server/tts';
 
 dotenv.config();
 
@@ -143,12 +143,12 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
-// Server-side TTS: Kokoro primary; Gemini/Achernar is used only if Kokoro returns a server error.
+// Server-side TTS: Kokoro is the only speech provider. Errors stay explicit and never
+// switch the user's audio to Gemini TTS or the browser's site voice.
 app.post('/api/tts', async (req, res) => {
-  const speechResponse = await handleTtsWithFallback(
+  const speechResponse = await handleKokoroOnlyTts(
     req.body,
     req.ip || req.socket.remoteAddress || 'unknown',
-    apiKey || undefined,
   );
   speechResponse.headers.forEach((value, key) => res.setHeader(key, value));
   const audioOrError = await speechResponse.arrayBuffer();

@@ -82,6 +82,7 @@ export class LocomotionController {
   // Active furniture collision barriers
   private colliders: THREE.Box3[] = [];
   private roomBounds = { ...DEFAULT_ROOM_BOUNDS };
+  private readonly collisionRecoil = new THREE.Vector3();
 
   // Navigation schedule - Disabled by default to stay squarely centered without room clutter collision
   private autonomousNavigationEnabled = false;
@@ -183,6 +184,13 @@ export class LocomotionController {
   public update(dt: number, isHighPriorityActionActive: boolean): LocomotionSample {
     const frameDelta = Math.min(Math.max(dt, 0), 0.05);
 
+    // A small impulse makes contact visibly physical without allowing the
+    // avatar to tunnel through furniture. It decays within a few frames.
+    if (this.collisionRecoil.lengthSq() > 0.000001) {
+      this.currentPosition.add(this.collisionRecoil);
+      this.collisionRecoil.multiplyScalar(Math.pow(0.025, frameDelta * 60));
+    }
+
     // 1. Autonomous Waypoint Scheduler (when not locked in speaking or high-priority gestures)
     if (this.autonomousNavigationEnabled && !isHighPriorityActionActive) {
       if (this.state === 'IDLE_STATIONARY') {
@@ -265,14 +273,14 @@ export class LocomotionController {
       const forwardStep = this.velocity * frameDelta;
       const proposedX = this.currentPosition.x + Math.sin(this.currentYaw) * forwardStep;
       const proposedZ = this.currentPosition.z + Math.cos(this.currentYaw) * forwardStep;
+      const charBox = new THREE.Box3(
+        new THREE.Vector3(proposedX - 0.28, 0, proposedZ - 0.28),
+        new THREE.Vector3(proposedX + 0.28, 1.7, proposedZ + 0.28)
+      );
 
       // Test against any registered furniture colliders
       let isBlocked = false;
       if (this.colliders.length > 0) {
-        const charBox = new THREE.Box3(
-          new THREE.Vector3(proposedX - 0.28, 0, proposedZ - 0.28),
-          new THREE.Vector3(proposedX + 0.28, 1.7, proposedZ + 0.28)
-        );
         for (const col of this.colliders) {
           if (col.intersectsBox(charBox)) {
             isBlocked = true;
@@ -285,6 +293,30 @@ export class LocomotionController {
         this.currentPosition.x = proposedX;
         this.currentPosition.z = proposedZ;
       } else {
+        const impactSpeed = this.velocity;
+        const movement = new THREE.Vector3(
+          Math.sin(this.currentYaw),
+          0,
+          Math.cos(this.currentYaw),
+        );
+        let impactNormal = movement.clone().multiplyScalar(-1);
+        for (const col of this.colliders) {
+          if (!col.intersectsBox(charBox)) continue;
+          const closest = col.clampPoint(this.currentPosition, new THREE.Vector3());
+          impactNormal.set(this.currentPosition.x - closest.x, 0, this.currentPosition.z - closest.z);
+          if (impactNormal.lengthSq() < 0.0001) impactNormal.copy(movement).multiplyScalar(-1);
+          impactNormal.normalize();
+          break;
+        }
+        // Gentle contact produces a barely visible step-back; a fast approach
+        // produces a stronger but bounded recoil. Both remain deterministic and
+        // settle without jitter because the target is reset to the corrected
+        // non-penetrating position.
+        const recoilDistance = THREE.MathUtils.clamp(impactSpeed * 0.12, 0.014, 0.085);
+        const separationDistance = THREE.MathUtils.clamp(impactSpeed * 0.045, 0.012, 0.032);
+        this.collisionRecoil.addScaledVector(impactNormal, recoilDistance);
+        this.currentPosition.addScaledVector(impactNormal, separationDistance);
+        this.targetPosition.copy(this.currentPosition);
         this.velocity = 0;
         this.state = 'IDLE_STATIONARY';
       }

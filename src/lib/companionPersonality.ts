@@ -2,8 +2,6 @@
  * Aether Companion Personality & Emotion System
  */
 
-import darkIceManifest from '../../Aether/3D/Manifests/assets/char_dark_ice_c3256ebd4d660b1f.json';
-
 export type CompanionState =
   | 'IDLE'
   | 'LISTENING'
@@ -33,8 +31,9 @@ export interface EmotionParseResult {
   cleanText: string;
 }
 
-const manifestDisplayName = typeof darkIceManifest.name === 'string' ? darkIceManifest.name.trim() : '';
-export const COMPANION_DISPLAY_NAME = manifestDisplayName || 'Companion';
+// The VRM asset identifier and the Aether product name are implementation details;
+// the in-world character identity is intentionally stable and user-facing.
+export const COMPANION_DISPLAY_NAME = 'Ramona';
 
 /**
  * Server-facing personality contract: short, warm voice replies with explicit

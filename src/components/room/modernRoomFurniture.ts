@@ -338,10 +338,17 @@ function createCurtains(): THREE.Group {
   root.position.set(-3.42, 1.78, 0);
   root.rotation.y = Math.PI / 2;
   root.userData.generatedByAether = true;
+  const rod = addCylinder(root, 'Curtain_Brass_Rod', 0.026, 0.026, 3.95, BRASS, [0, 1.80, 0], 18);
+  rod.rotation.z = Math.PI / 2;
+  for (const x of [-1.88, 1.88]) {
+    addMesh(root, `Curtain_Rod_Finial_${x}`, new THREE.SphereGeometry(0.075, 16, 10), BRASS, new THREE.Vector3(x, 1.80, 0));
+  }
   const left = createCurtainPanel('Curtain_LeftPanel', 1.45, 3.52);
   const right = createCurtainPanel('Curtain_RightPanel', 1.45, 3.52);
   left.position.x = -1.80;
   right.position.x = 1.80;
+  left.userData.fabricPanel = true;
+  right.userData.fabricPanel = true;
   root.add(left, right);
   return root;
 }
@@ -356,18 +363,30 @@ function createCurtainHeader(): THREE.Group {
   return root;
 }
 
+function createCeilingPanel(): THREE.Group {
+  const root = new THREE.Group();
+  root.name = 'Aether_Ceiling_Panel_Root';
+  root.position.set(0, 4.10, 0);
+  root.userData.generatedByAether = true;
+  const ceilingMaterial = new THREE.MeshStandardMaterial({
+    color: 0x24202f,
+    roughness: 0.92,
+    metalness: 0.02,
+  });
+  addBox(root, 'Aether_Ceiling_Surface', [7.18, 0.08, 8.88], ceilingMaterial, [0, 0, 0]);
+  addBox(root, 'Aether_Ceiling_Trim_Front', [7.18, 0.14, 0.06], WALNUT, [0, -0.06, 4.40]);
+  addBox(root, 'Aether_Ceiling_Trim_Back', [7.18, 0.14, 0.06], WALNUT, [0, -0.06, -4.40]);
+  return root;
+}
+
 function repositionOriginalSofaPillows(room: THREE.Object3D): void {
-  const pillows = [
-    { name: 'SimplePillow1_Root', x: 2.10, z: 1.16, yaw: -1.62 },
-    { name: 'SimplePillow2_Root', x: 2.10, z: 2.14, yaw: -1.52 },
-  ];
-  for (const spec of pillows) {
-    const root = room.getObjectByName(spec.name);
+  for (const name of ['SimplePillow1_Root', 'SimplePillow2_Root']) {
+    const root = room.getObjectByName(name);
     if (!root || root.userData.generatedByAether) continue;
-    root.position.set(spec.x, 0.60, spec.z);
-    root.rotation.set(0.05, spec.yaw, -0.04);
-    root.scale.setScalar(25);
-    root.userData.reusedAsSofaCushion = true;
+    // Preserve the source assets in the scene graph, but do not leave loose
+    // cushions on the sitting surface where they obstruct the interaction.
+    root.visible = false;
+    root.userData.excludedFromRoom = true;
   }
 }
 
@@ -381,6 +400,12 @@ export function ensureModernRoomFurniture(room: THREE.Object3D): string[] {
     created.push(name);
   };
 
+  const loungeTable = room.getObjectByName('Aether_Lounge_Table_Root');
+  if (loungeTable?.parent) {
+    // Explicitly requested: remove only the table blocking the sofa approach.
+    loungeTable.parent.remove(loungeTable);
+  }
+
   addIfMissing('BoxBed_BoxBed_Root', createBed);
   addIfMissing('TV_TV_Root', createTelevision);
   addIfMissing('Alarm_Alarm_Root', createWallClockCase);
@@ -390,11 +415,11 @@ export function ensureModernRoomFurniture(room: THREE.Object3D): string[] {
   addIfMissing('Aether_Modern_Sofa_Root', createSofa);
   addIfMissing('Aether_Reading_Chair_Root', createReadingChair);
   addIfMissing('Aether_Sliding_Wardrobe_Root', createWardrobe);
-  addIfMissing('Aether_Lounge_Table_Root', createCoffeeTable);
   addIfMissing('Aether_Floor_Lamp_Root', createFloorLamp);
   addIfMissing('Aether_Indoor_Plant_Root', createPlant);
   addIfMissing('Curtain_Curtain_Root', createCurtains);
   addIfMissing('SmallWallCurtain_SmallWallCurtain_Root', createCurtainHeader);
+  addIfMissing('Aether_Ceiling_Panel_Root', createCeilingPanel);
 
   repositionOriginalSofaPillows(room);
   room.updateMatrixWorld(true);
