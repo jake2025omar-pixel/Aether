@@ -622,22 +622,25 @@ export class CompanionRig {
       // Hips (Contrapposto weight shift & living body sway)
       if (this.vrmHipsBone) {
         const targetHipsZ = this.vrmHipsRest.z +
-          (frame.posture.hipTiltZ + frame.posture.bodySway.z) * motion;
+          (frame.posture.hipTiltZ + frame.posture.bodySway.z + frame.locomotion.hipsRotation.z) * motion;
         const targetHipYawY = this.vrmHipsRest.y +
-          frame.posture.hipYawY * motion;
+          (frame.posture.hipYawY + frame.locomotion.hipsRotation.y) * motion;
+        const targetHipsX = this.vrmHipsRest.x + frame.locomotion.hipsRotation.x * motion;
 
+        this.vrmHipsBone.rotation.x = THREE.MathUtils.damp(this.vrmHipsBone.rotation.x, targetHipsX, 3.2, frameDelta);
         this.vrmHipsBone.rotation.z = THREE.MathUtils.damp(this.vrmHipsBone.rotation.z, targetHipsZ, 3.2, frameDelta);
         this.vrmHipsBone.rotation.y = THREE.MathUtils.damp(this.vrmHipsBone.rotation.y, targetHipYawY, 3.0, frameDelta);
-        this.vrmHipsBone.position.x = this.vrmHipsRestPosition.x + frame.posture.bodySway.x * motion;
+        this.vrmHipsBone.position.x = this.vrmHipsRestPosition.x + (frame.posture.bodySway.x + frame.locomotion.hipsOffset.x) * motion;
         // Strictly preserve exact natural vertical hip height - zero sinking into the floor!
         const targetHipsY = this.restPose === 'SITTING'
           ? THREE.MathUtils.clamp(this.restPoseSurfaceY - 0.12, 0.42, 0.82)
           : this.restPose === 'LYING'
             ? this.vrmHipsRestPosition.y + 0.015
             : this.vrmHipsRestPosition.y;
+        const locomotionBobY = frame.locomotion.hipsOffset.y * motion;
         this.vrmHipsBone.position.y = THREE.MathUtils.damp(
           this.vrmHipsBone.position.y,
-          targetHipsY,
+          targetHipsY + locomotionBobY,
           8.0,
           frameDelta,
         );
@@ -651,9 +654,11 @@ export class CompanionRig {
       if (this.vrmSpineBone) {
         const targetSpineX = this.vrmSpineRest.x +
           (frame.respiration.spineExpansion + frame.posture.spineCurve.x + this.animationFrame.torso.lean + actionOffsets.torso.x * actionWeight
+            + frame.locomotion.hipsRotation.x * 0.35
             + (this.restPose === 'LYING' ? 0.065 : 0)) * motion;
         const targetSpineZ = this.vrmSpineRest.z +
           (frame.posture.spineCurve.z + this.animationFrame.torso.lean * 0.4 + actionOffsets.torso.z * actionWeight
+            + frame.locomotion.hipsRotation.z * 0.28
             + (this.restPose === 'LYING' ? 0.035 : 0)) * motion;
 
         this.vrmSpineBone.rotation.x = THREE.MathUtils.damp(this.vrmSpineBone.rotation.x, targetSpineX, 3.5, frameDelta);
@@ -719,28 +724,30 @@ export class CompanionRig {
       const actionArm = frame.action.offsets;
       const armActionWeight = actionWeight * motion;
       const idleBreath = Math.sin(elapsedTime * 0.62);
+      const locomotionArm = frame.locomotion.armSwingOffset;
+      const locomotionWeight = frame.locomotion.isMoving ? motion : 0;
 
       if (this.vrmLeftUpperArm) {
         const target = this.vrmLeftUpperArm.rotation;
-        target.x = THREE.MathUtils.damp(target.x, this.leftArmRest.x + THREE.MathUtils.clamp(actionArm.leftUpperArm.x * armActionWeight, -0.28, 0.28) + idleBreath * 0.006 * motion, 5.0, frameDelta);
+        target.x = THREE.MathUtils.damp(target.x, this.leftArmRest.x + THREE.MathUtils.clamp(actionArm.leftUpperArm.x * armActionWeight + locomotionArm.leftUpperArmX * locomotionWeight, -0.42, 0.42) + idleBreath * 0.006 * motion, 5.0, frameDelta);
         target.y = THREE.MathUtils.damp(target.y, this.leftArmRest.y + THREE.MathUtils.clamp(actionArm.leftUpperArm.y * armActionWeight, -0.28, 0.28), 5.0, frameDelta);
-        target.z = THREE.MathUtils.damp(target.z, this.leftArmRest.z + THREE.MathUtils.clamp(actionArm.leftUpperArm.z * armActionWeight, -0.32, 0.32) + idleBreath * 0.012 * motion, 5.0, frameDelta);
+        target.z = THREE.MathUtils.damp(target.z, this.leftArmRest.z + THREE.MathUtils.clamp(actionArm.leftUpperArm.z * armActionWeight + locomotionArm.leftUpperArmZ * locomotionWeight, -0.38, 0.38) + idleBreath * 0.012 * motion, 5.0, frameDelta);
       }
       if (this.vrmRightUpperArm) {
         const target = this.vrmRightUpperArm.rotation;
-        target.x = THREE.MathUtils.damp(target.x, this.rightArmRest.x + THREE.MathUtils.clamp(actionArm.rightUpperArm.x * armActionWeight, -0.28, 0.28) + idleBreath * 0.006 * motion, 5.0, frameDelta);
+        target.x = THREE.MathUtils.damp(target.x, this.rightArmRest.x + THREE.MathUtils.clamp(actionArm.rightUpperArm.x * armActionWeight + locomotionArm.rightUpperArmX * locomotionWeight, -0.42, 0.42) + idleBreath * 0.006 * motion, 5.0, frameDelta);
         target.y = THREE.MathUtils.damp(target.y, this.rightArmRest.y + THREE.MathUtils.clamp(actionArm.rightUpperArm.y * armActionWeight, -0.28, 0.28), 5.0, frameDelta);
-        target.z = THREE.MathUtils.damp(target.z, this.rightArmRest.z + THREE.MathUtils.clamp(actionArm.rightUpperArm.z * armActionWeight, -0.32, 0.32) - idleBreath * 0.014 * motion, 5.0, frameDelta);
+        target.z = THREE.MathUtils.damp(target.z, this.rightArmRest.z + THREE.MathUtils.clamp(actionArm.rightUpperArm.z * armActionWeight + locomotionArm.rightUpperArmZ * locomotionWeight, -0.38, 0.38) - idleBreath * 0.014 * motion, 5.0, frameDelta);
       }
       if (this.vrmLeftLowerArm) {
         const target = this.vrmLeftLowerArm.rotation;
-        target.x = THREE.MathUtils.damp(target.x, this.leftLowerArmRest.x + THREE.MathUtils.clamp(actionArm.leftLowerArm.x * armActionWeight, -0.35, 0.35), 5.5, frameDelta);
+        target.x = THREE.MathUtils.damp(target.x, this.leftLowerArmRest.x + THREE.MathUtils.clamp(actionArm.leftLowerArm.x * armActionWeight - locomotionArm.leftUpperArmX * 0.22 * locomotionWeight, -0.38, 0.38), 5.5, frameDelta);
         target.y = THREE.MathUtils.damp(target.y, this.leftLowerArmRest.y + THREE.MathUtils.clamp(actionArm.leftLowerArm.y * armActionWeight, -0.3, 0.3), 5.5, frameDelta);
         target.z = THREE.MathUtils.damp(target.z, this.leftLowerArmRest.z + THREE.MathUtils.clamp(actionArm.leftLowerArm.z * armActionWeight, -0.3, 0.3), 5.5, frameDelta);
       }
       if (this.vrmRightLowerArm) {
         const target = this.vrmRightLowerArm.rotation;
-        target.x = THREE.MathUtils.damp(target.x, this.rightLowerArmRest.x + THREE.MathUtils.clamp(actionArm.rightLowerArm.x * armActionWeight, -0.35, 0.35), 5.5, frameDelta);
+        target.x = THREE.MathUtils.damp(target.x, this.rightLowerArmRest.x + THREE.MathUtils.clamp(actionArm.rightLowerArm.x * armActionWeight - locomotionArm.rightUpperArmX * 0.22 * locomotionWeight, -0.38, 0.38), 5.5, frameDelta);
         target.y = THREE.MathUtils.damp(target.y, this.rightLowerArmRest.y + THREE.MathUtils.clamp(actionArm.rightLowerArm.y * armActionWeight, -0.3, 0.3), 5.5, frameDelta);
         target.z = THREE.MathUtils.damp(target.z, this.rightLowerArmRest.z + THREE.MathUtils.clamp(actionArm.rightLowerArm.z * armActionWeight, -0.3, 0.3), 5.5, frameDelta);
       }
