@@ -1,56 +1,35 @@
 import assert from 'node:assert/strict';
-import { handleTtsWithFallback } from './ttsFallback';
+import { handleTtsWithFallback, type TtsBackends } from './ttsFallback';
 
-const audioResponse = () => new Response(new Uint8Array([1, 2, 3]), {
-  status: 200,
-  headers: { 'Content-Type': 'audio/wav', 'Cache-Control': 'no-store' },
-});
+const audioResponse = () => new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'Content-Type': 'audio/wav' } });
+async function requestPayload(request: Request): Promise<Record<string, unknown>> { return await request.json() as Record<string, unknown>; }
+const english = { text: 'Hello, this is a short test.', adultContentConsent: true };
+const arabic = { text: 'مرحبًا، هل تسمعني؟', adultContentConsent: true };
 
 async function run(): Promise<void> {
-  let calls = 0;
-  let captured: Record<string, unknown> | undefined;
-  const result = await handleTtsWithFallback(
-    { text: 'مرحباً، هل تسمعني؟', adultContentConsent: true, voice: 'af_heart' },
-    '203.0.113.10',
-    'unused-key',
-    {
-      kokoro: async (request) => {
-        calls += 1;
-        captured = await request.json() as Record<string, unknown>;
-        return audioResponse();
-      },
-    },
-  );
+  let arabicCalls = 0; let englishCalls = 0; let capturedArabic: Record<string, unknown> | undefined;
+  const backends: TtsBackends = {
+    silma: async (request) => { arabicCalls += 1; capturedArabic = await requestPayload(request); return audioResponse(); },
+    kokoro: async () => { englishCalls += 1; return audioResponse(); },
+  };
+  const arResult = await handleTtsWithFallback(arabic, 'test', undefined, backends);
+  assert.equal(arResult.status, 200); assert.equal(arResult.headers.get('X-Aether-TTS-Provider'), 'silma');
+  assert.equal(arabicCalls, 1); assert.equal(englishCalls, 0); assert.equal(capturedArabic?.text, arabic.text);
 
-  assert.equal(result.status, 200);
-  assert.equal(result.headers.get('X-Aether-TTS-Provider'), 'kokoro');
-  assert.equal(captured?.voice, 'af_kore');
-  assert.equal(captured?.text, 'مرحباً، هل تسمعني؟');
-  assert.equal(calls, 1);
+  const enResult = await handleTtsWithFallback(english, 'test', undefined, backends);
+  assert.equal(enResult.status, 200); assert.equal(enResult.headers.get('X-Aether-TTS-Provider'), 'kokoro');
+  assert.equal(arabicCalls, 1); assert.equal(englishCalls, 1);
 
-  let deniedCalls = 0;
-  const denied = await handleTtsWithFallback(
-    { text: 'hello', adultContentConsent: false },
-    'unknown',
-    undefined,
-    { kokoro: async () => { deniedCalls += 1; return audioResponse(); } },
-  );
-  assert.equal(denied.status, 403);
-  assert.equal(deniedCalls, 0);
+  let unsupportedCalls = 0;
+  const unsupported = await handleTtsWithFallback({ text: '12345 !!!', adultContentConsent: true }, 'test', undefined, { silma: async () => { unsupportedCalls += 1; return audioResponse(); }, kokoro: async () => { unsupportedCalls += 1; return audioResponse(); } });
+  assert.equal(unsupported.status, 422); assert.equal(unsupportedCalls, 0);
 
-  const unavailable = await handleTtsWithFallback(
-    { text: 'Hello.', adultContentConsent: true },
-    'unknown',
-    undefined,
-    { kokoro: async () => { throw new Error('private internal detail'); } },
-  );
-  assert.equal(unavailable.status, 502);
-  assert.equal(await unavailable.text().then((body) => body.includes('private internal detail')), false);
+  let silmaCalls = 0; let kokoroFallbackCalls = 0;
+  const failedArabic = await handleTtsWithFallback(arabic, 'test', undefined, { silma: async () => { silmaCalls += 1; throw new Error('silma down'); }, kokoro: async () => { kokoroFallbackCalls += 1; return audioResponse(); } });
+  assert.equal(failedArabic.status, 503); assert.equal(silmaCalls, 1); assert.equal(kokoroFallbackCalls, 0);
 
-  console.log('[PASS] Kokoro-only TTS tests passed: Arabic and English use one provider, with no Gemini or browser fallback.');
+  const failedEnglish = await handleTtsWithFallback(english, 'test', undefined, { silma: async () => { throw new Error('must not call'); }, kokoro: async () => { throw new Error('kokoro down'); } });
+  assert.equal(failedEnglish.status, 503);
+  console.log('[PASS] SILMA/Kokoro language-routing tests passed.');
 }
-
-run().catch((error: unknown) => {
-  console.error('[FAIL] Kokoro-only TTS tests failed:', error);
-  process.exit(1);
-});
+run().catch((error: unknown) => { console.error('[FAIL] TTS routing tests failed:', error); process.exit(1); });

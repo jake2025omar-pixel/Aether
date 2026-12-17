@@ -7,7 +7,7 @@ console.log('=== AETHER STRICT DEFECT AUDIT & REPAIR VERIFICATION SUITE ===\n');
 // -----------------------------------------------------------------
 // 1. CATEGORY A: SINGLE-VOICE FAILURE & SILENT MOUTH DEFECT VERIFICATION
 // -----------------------------------------------------------------
-console.log('--- AUDITING CATEGORY A: Kokoro-only failure & Silent Mouth Defect ---');
+console.log('--- AUDITING CATEGORY A: Routed provider failure & Silent Mouth Defect ---');
 {
   let fetchAttemptCount = 0;
 
@@ -16,7 +16,7 @@ console.log('--- AUDITING CATEGORY A: Kokoro-only failure & Silent Mouth Defect 
     fetchAttemptCount++;
     if (url === '/api/tts') {
       return new Response(JSON.stringify({ error: 'Speech service is busy.' }), {
-        status: 429,
+        status: 503,
         headers: { 'Content-Type': 'application/json' },
       });
     }
@@ -48,11 +48,11 @@ console.log('--- AUDITING CATEGORY A: Kokoro-only failure & Silent Mouth Defect 
   await new Promise((r) => setTimeout(r, 40));
 
   assert.equal(fetchAttemptCount, 1, 'Initial TTS fetch should execute');
-  assert.equal(receivedError, 'quota-exhausted', 'The service quota error must be surfaced accurately.');
+  assert.equal(receivedError, 'not-configured', 'The provider failure must be surfaced accurately.');
   assert.equal(onStartFired, false, 'VERIFIED: onStart MUST NOT fire when Kokoro audio is unavailable');
   assert.equal(visemeReportedNonZero, false, 'VERIFIED: Mouth visemes MUST stay 0 (resting pose)');
-  assert.equal(fetchAttemptCount, 1, 'One spoken reply makes only one Kokoro request.');
-  console.log('✓ Category A Verified: Kokoro errors remain explicit and never produce fake mouth movement.\n');
+  assert.equal(fetchAttemptCount, 1, 'One spoken reply makes only one routed TTS request.');
+  console.log('✓ Category A Verified: routed provider errors remain explicit and never produce fake mouth movement.\n');
 }
 
 // -----------------------------------------------------------------

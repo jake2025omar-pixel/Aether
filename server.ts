@@ -5,24 +5,26 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 import { AETHER_COMPANION_SYSTEM_PROMPT } from './server/companionSystemPrompt';
-import { handleKokoroOnlyTts } from './server/tts';
+import { handleTtsWithFallback } from './server/ttsFallback';
+import { warmKokoroTts } from './server/kokoroTts';
+import { warmSilmaTts } from './server/silmaTts';
 
 dotenv.config();
 
-const PRIMARY_GEMINI_MODEL = 'gemini-2.5-flash';
+// Keep the production route on currently documented Gemini text models.
+// Do not silently retry deprecated or invented model IDs: they turn a valid
+// API key into a misleading "no model" failure.
+const PRIMARY_GEMINI_MODEL = 'gemini-3.8-flash';
 const CANDIDATE_MODELS = [
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-3.5-flash',
-  'gemini-3.1-flash-lite',
   'gemini-3.8-flash',
-  'gemini-flash-latest',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
 ];
+const GEMINI_REQUEST_TIMEOUT_MS = 45_000;
 
 // Track models that have hit temporary upstream quota or demand limits (e.g. 503 / 429)
-const modelCooldowns = new Map<string, number>([
-  ['gemini-3.5-flash', Date.now() + 16 * 3600 * 1000],
-]);
+const modelCooldowns = new Map<string, number>();
 
 function isModelCoolingDown(model: string): boolean {
   const until = modelCooldowns.get(model);
@@ -91,8 +93,8 @@ app.use((req, res, next) => {
   next();
 });
 
-// Security: Enforce strict payload body limit to prevent memory exhaustion DoS
-app.use(express.json({ limit: '64kb' }));
+// Security: Keep a bounded request body while allowing the documented 20,000-character message limit.
+app.use(express.json({ limit: '128kb' }));
 
 // In-memory sliding rate limiter for AI Chat requests (300 requests / minute / IP)
 const rateLimitMap = new Map<string, number[]>();
@@ -126,14 +128,14 @@ setInterval(() => {
 }, 5 * 60 * 1000);
 
 // Initialize GoogleGenAI client from a server-only environment secret.
-const apiKey = process.env.GEMINI_API_KEY || '';
+const apiKey = process.env.GEMINI_API_KEY?.trim() || '';
 const ai = apiKey
   ? new GoogleGenAI({ apiKey })
   : null;
 
 // Health check endpoint
 app.get('/api/health', (_req, res) => {
-  const configured = Boolean(apiKey && ai);
+  const configured = Boolean(apiKey);
   res.json({
     status: configured ? 'ok' : 'degraded',
     model: PRIMARY_GEMINI_MODEL,
@@ -143,12 +145,12 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
-// Server-side TTS: Kokoro is the only speech provider. Errors stay explicit and never
-// switch the user's audio to Gemini TTS or the browser's site voice.
+// Server-side TTS: Arabic -> SILMA, English -> Kokoro. No browser or Gemini TTS fallback.
 app.post('/api/tts', async (req, res) => {
-  const speechResponse = await handleKokoroOnlyTts(
+  const speechResponse = await handleTtsWithFallback(
     req.body,
     req.ip || req.socket.remoteAddress || 'unknown',
+    undefined,
   );
   speechResponse.headers.forEach((value, key) => res.setHeader(key, value));
   const audioOrError = await speechResponse.arrayBuffer();
@@ -190,8 +192,8 @@ app.post('/api/chat', async (req, res) => {
 
   if (isRateLimited(clientIp)) {
     return res.status(429).json({
-      error: 'Too many requests. Please wait before sending another message.',
-      code: 'CHAT_RATE_LIMITED',
+      error: 'AI service is temporarily rate limited. Please try again shortly.',
+      code: 'AI_RATE_LIMITED',
       retryable: true,
     });
   }
@@ -211,8 +213,8 @@ app.post('/api/chat', async (req, res) => {
     return res.status(400).json({ error: 'Message cannot be empty.' });
   }
 
-  if (trimmedMessage.length > 2000) {
-    return res.status(400).json({ error: 'Message exceeds maximum allowed length of 2,000 characters.' });
+  if (trimmedMessage.length > 20000) {
+    return res.status(400).json({ error: 'Message exceeds maximum allowed length of 20,000 characters.' });
   }
 
   // Sanitize history payload
@@ -242,22 +244,11 @@ app.post('/api/chat', async (req, res) => {
   ];
 
   if (!apiKey || !ai) {
-    if (stream) {
-      res.status(503);
-      res.setHeader('Content-Type', 'text/event-stream');
-      res.setHeader('Cache-Control', 'no-cache');
-      res.setHeader('Connection', 'keep-alive');
-      res.write(`data: ${JSON.stringify({ error: 'Gemini is not configured. No generated response is available.', code: 'AI_NOT_CONFIGURED' })}\n\n`);
-      res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
-      res.end();
-      return;
-    } else {
-      return res.status(503).json({
-        error: 'Gemini is not configured. No generated response is available.',
-        code: 'AI_NOT_CONFIGURED',
-        retryable: false,
-      });
-    }
+    return res.status(503).json({
+      error: 'Gemini AI is not configured. No generated response is available.',
+      code: 'AI_NOT_CONFIGURED',
+      retryable: false,
+    });
   }
 
   const clientAi = ai;
@@ -273,6 +264,10 @@ app.post('/api/chat', async (req, res) => {
     for (const model of CANDIDATE_MODELS) {
       if (isClientDisconnected) break;
       if (!ignoreCooldown && isModelCoolingDown(model)) continue;
+      const streamAttemptController = new AbortController();
+      const streamAttemptTimeout = setTimeout(() => streamAttemptController.abort(), GEMINI_REQUEST_TIMEOUT_MS);
+      const onProviderAbort = () => streamAttemptController.abort();
+      providerAbortController.signal.addEventListener('abort', onProviderAbort, { once: true });
       try {
         const responseStream = await clientAi.models.generateContentStream({
           model,
@@ -281,7 +276,7 @@ app.post('/api/chat', async (req, res) => {
             systemInstruction: defaultSystemInstruction,
             temperature: 0.7,
             maxOutputTokens: 2048,
-            abortSignal: providerAbortController.signal,
+            abortSignal: streamAttemptController.signal,
           },
         });
 
@@ -304,13 +299,15 @@ app.post('/api/chat', async (req, res) => {
         if (isTemporaryOverload(errStr)) {
           markModelRateLimited(model, isQuotaError(errStr));
         }
+      } finally {
+        clearTimeout(streamAttemptTimeout);
+        providerAbortController.signal.removeEventListener('abort', onProviderAbort);
       }
     }
 
     if (!streamSucceeded && !isClientDisconnected) {
-      res.status(503);
-      res.write(`data: ${JSON.stringify({ error: 'Gemini could not generate a response right now. No generated response is available.', code: 'AI_UPSTREAM_UNAVAILABLE', retryable: true })}\n\n`);
-      res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+      res.write(`data: ${JSON.stringify({ error: 'Gemini did not return a generated response.', code: 'AI_UNAVAILABLE' })}\n\n`);
+      res.write(`data: ${JSON.stringify({ done: true, ok: false })}\n\n`);
       res.end();
     }
   } else {
@@ -320,8 +317,9 @@ app.post('/api/chat', async (req, res) => {
       if (!ignoreCooldown && isModelCoolingDown(model)) continue;
 
       const attemptController = new AbortController();
-      // Allow 30 seconds per attempt to comfortably handle LLM response generation under load
-      const attemptTimeout = setTimeout(() => attemptController.abort(), 30000);
+      // The browser gives the request 55 seconds; allow one real provider attempt enough time
+      // to complete instead of aborting every valid Gemini request after a fixed 12-second window.
+      const attemptTimeout = setTimeout(() => attemptController.abort(), GEMINI_REQUEST_TIMEOUT_MS);
       const onAbort = () => attemptController.abort();
       providerAbortController.signal.addEventListener('abort', onAbort, { once: true });
 
@@ -376,12 +374,12 @@ app.post('/api/chat', async (req, res) => {
       return;
     }
 
-    // Never turn an upstream failure into a canned conversational response.
     console.warn(`[AetherAI Server] All candidate models exhausted; no generated response is available. Last error: ${lastError}`);
     return res.status(503).json({
-      error: 'Gemini could not generate a response right now. No generated response is available.',
-      code: 'AI_UPSTREAM_UNAVAILABLE',
+      error: 'Gemini is temporarily unavailable. No generated response is available.',
+      code: 'AI_UNAVAILABLE',
       retryable: true,
+      lastError: lastError ? String(lastError).slice(0, 200) : undefined,
     });
   }
 });
@@ -413,6 +411,20 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running at http://0.0.0.0:${PORT}`);
+    void warmKokoroTts()
+      .then(() => console.log('[AetherAI TTS] Kokoro model warmed and ready.'))
+      .catch((error) => console.warn('[AetherAI TTS] Kokoro warmup deferred:', error));
+    // SILMA is intentionally lazy on CPU hosts: its official runtime can use
+    // multiple GiB during initialization and must not compete with Gemini and
+    // the rest of Aether while the server is becoming ready. Set
+    // SILMA_WARMUP=true only on a host with enough headroom.
+    if (process.env.SILMA_WARMUP === 'true') {
+      void warmSilmaTts()
+        .then(() => console.log('[AetherAI TTS] SILMA Arabic worker warmed and ready.'))
+        .catch((error) => console.warn('[AetherAI TTS] SILMA warmup deferred:', error));
+    } else {
+      console.log('[AetherAI TTS] SILMA will initialize lazily on the first Arabic request.');
+    }
   });
 }
 

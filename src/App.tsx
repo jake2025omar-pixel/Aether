@@ -47,33 +47,6 @@ const viewToPath = (view: NavDestination): string => {
   return view === 'home' ? '/' : `/${view}`;
 };
 
-const ChatTranscript: React.FC<{ messages: ChatMessage[] }> = ({ messages }) => {
-  const visibleMessages = messages.slice(-6);
-  if (visibleMessages.length === 0) return null;
-
-  return (
-    <div
-      aria-live="polite"
-      aria-label="سجل محادثة رامونا"
-      className="pointer-events-auto w-full max-w-xl mx-auto px-3 sm:px-4 mb-2 max-h-[30svh] overflow-y-auto space-y-1.5"
-    >
-      {visibleMessages.map((message) => (
-        <div
-          key={message.id}
-          className={`rounded-2xl px-3 py-2 text-sm leading-6 backdrop-blur-md border ${
-            message.sender === 'user'
-              ? 'ml-8 bg-purple-950/55 border-purple-300/15 text-white/85'
-              : 'mr-8 bg-slate-950/70 border-cyan-200/15 text-white'
-          }`}
-        >
-          <span className="sr-only">{message.sender === 'user' ? 'أنت' : 'رامونا'}: </span>
-          {message.text}
-        </div>
-      ))}
-    </div>
-  );
-};
-
 export default function App() {
   const [adultConsentGranted, setAdultConsentGranted] = useState(false);
   const [voiceMuted, setVoiceMuted] = useState(() => {
@@ -320,13 +293,10 @@ export default function App() {
           onError: (reason) => {
             const isArabic = /[\u0600-\u06FF]/.test(cleanText);
             const messages: Record<string, string> = {
-              'quota-exhausted': isArabic
-                ? 'تم استنفاد حصة الصوت مؤقتاً. النص متاح؛ سيعود الصوت عند تجديد الحصة.'
-                : 'Voice quota is temporarily exhausted. Text is available.',
               'rate-limit': isArabic
                 ? 'خدمة الصوت مشغولة مؤقتاً. النص متاح.'
                 : 'Voice service is busy. Text is available.',
-              'playback-failed': isArabic ? 'تعذر تشغيل الصوت في المتصفح. انقر على الشاشة لتفعيل الصوت.' : 'Audio playback was blocked by the browser.',
+              'playback-failed': isArabic ? 'تعذر تشغيل الصوت المولد. النص متاح.' : 'Generated audio could not be played. Text is available.',
               'not-configured': isArabic ? 'خدمة الصوت غير مهيأة بعد.' : 'Voice service is not configured.',
               timeout: isArabic ? 'انتهت مهلة توليد الصوت.' : 'Voice generation timed out.',
               'consent-required': isArabic ? 'موافقة البالغين مطلوبة لسماع الصوت.' : 'Adult consent is required for audio.',
@@ -524,7 +494,6 @@ export default function App() {
                 isComposerFocused ? 'pb-1 sm:pb-3' : 'pb-16 sm:pb-20 md:pb-3'
               }`}
             >
-              <ChatTranscript messages={chats[currentChatId] || []} />
               <InteractionBar
                 onSendMessage={handleCompanionInteraction}
                 onToggleVoice={handleToggleVoice}

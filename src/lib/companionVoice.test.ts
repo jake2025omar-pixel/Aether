@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { parseWavPcm, companionVoice } from './companionVoice';
+import { parseWavPcm, companionVoice, splitSpeechText } from './companionVoice';
 
 // Helper to create a valid 16-bit linear PCM WAV ArrayBuffer for testing
 function createMockWavBuffer(sampleRate = 24000, durationSec = 0.5, amplitude = 0.5, audioFormat = 1): ArrayBuffer {
@@ -106,6 +106,13 @@ function createMockWavBuffer(sampleRate = 24000, durationSec = 0.5, amplitude = 
   const dataFirstParsed = parseWavPcm(dataFirstWav);
   assert.ok(dataFirstParsed !== null, 'The parser should locate fmt even when data precedes it.');
   assert.equal(dataFirstParsed.pcm.length, parsed.pcm.length);
+
+  console.log('[Test 2c] Long speech is split into bounded Kokoro segments without truncation');
+  const longSpeech = `${'هذه جملة عربية طويلة لاختبار استمرار الصوت. '.repeat(180)}النهاية.`;
+  const speechSegments = splitSpeechText(longSpeech);
+  assert.ok(speechSegments.length > 5, 'Long speech should be split into multiple segments');
+  assert.equal(speechSegments.join(' '), longSpeech.replace(/\s+/g, ' ').trim());
+  assert.ok(speechSegments.every((segment) => segment.length <= 900), 'Every Kokoro segment must stay bounded');
 }
 
 // -------------------------------------------------------------
@@ -206,15 +213,14 @@ async function runVoiceTests() {
     assert.equal(MockAudioElement.playCount > 0, true, 'Audio.play() should have been called');
   }
 
-  // Test 4: Quota exceeded (429) MUST NOT call onStart or animate mouth, and MUST engage cooldown
+  // Test 4: Provider failure MUST NOT call onStart or animate mouth, and must remain retryable
   {
-    console.log('[Test 4] 429 Quota Exceeded reports quota-exhausted, leaves mouth closed, and engages cooldown');
-    companionVoice.resetQuotaCooldown();
+    console.log('[Test 4] Audio provider failure leaves text path available and mouth closed');
     let fetchCount = 0;
     (globalThis as any).fetch = async () => {
       fetchCount++;
-      return new Response(JSON.stringify({ error: 'Quota exceeded' }), {
-        status: 429,
+      return new Response(JSON.stringify({ error: 'SILMA unavailable' }), {
+        status: 503,
         headers: { 'Content-Type': 'application/json' },
       });
     };
@@ -244,39 +250,10 @@ async function runVoiceTests() {
       );
     });
 
-    assert.equal(reportedError, 'quota-exhausted', 'onError should report quota-exhausted');
+    assert.equal(reportedError, 'not-configured', 'onError should report controlled provider failure');
     assert.equal(started, false, 'CRITICAL: onStart MUST NOT fire when quota is exhausted');
     assert.equal(mouthMoved, false, 'CRITICAL: Character mouth MUST NOT move silently when audio is unavailable');
-    assert.equal(companionVoice.isQuotaCoolingDown(), true, 'Quota cooldown must be active after 429');
     assert.equal(fetchCount, 1);
-
-    // Immediate second call during cooldown MUST NOT issue fetch
-    console.log('[Test 4b] Predictable repeated calls during quota cooldown do not issue unnecessary TTS requests');
-    let secondError: string | null = null;
-    let secondStarted = false;
-    await new Promise<void>((resolve) => {
-      companionVoice.speak(
-        'طلب آخر أثناء التهدئة',
-        {
-          onStart: () => {
-            secondStarted = true;
-          },
-          onViseme: () => {},
-          onEnd: () => {
-            resolve();
-          },
-          onError: (reason) => {
-            secondError = reason;
-          },
-        },
-        { adultContentConsent: true }
-      );
-    });
-
-    assert.equal(fetchCount, 1, 'Fetch MUST NOT be called again during quota cooldown');
-    assert.equal(secondError, 'quota-exhausted');
-    assert.equal(secondStarted, false);
-    companionVoice.resetQuotaCooldown();
   }
 
   // Test 5: Server error (500) reports unavailable and does not articulate mouth

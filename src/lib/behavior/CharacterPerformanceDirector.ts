@@ -141,9 +141,9 @@ export class CharacterPerformanceDirector {
     }
   }
 
-  public onSpeechStart(text: string): void {
+  public onSpeechStart(_text: string): void {
     this.breathing.prepareSpeechInhale();
-    this.speech.onSpeechStart(text);
+    this.speech.onSpeechStart(_text);
     this.locomotion.stop();
   }
 

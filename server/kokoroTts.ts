@@ -66,6 +66,11 @@ async function getKokoroTTS(): Promise<KokoroTTS> {
   return kokoroInstancePromise;
 }
 
+/** Warm the local Kokoro model without changing the provider or voice policy. */
+export async function warmKokoroTts(): Promise<void> {
+  await getKokoroTTS();
+}
+
 const recentRequestsByIp = new Map<string, number[]>();
 const ttsAudioCache = new Map<string, Uint8Array>();
 const inFlightAudio = new Map<string, Promise<Uint8Array>>();

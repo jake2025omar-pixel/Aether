@@ -26,6 +26,75 @@ export interface CompanionSpeechOptions {
   adultContentConsent?: boolean;
 }
 
+// SILMA's own 120-character segmentation is expensive on this CPU host.
+// Keep requests below that boundary so each request has a bounded runtime;
+// all returned PCM parts are still concatenated and no text is discarded.
+const TTS_SEGMENT_MAX_CHARS = 100;
+const TTS_TIMEOUT_MS = typeof import.meta.env === 'object' && import.meta.env
+  ? Number(import.meta.env.VITE_TTS_TIMEOUT_MS || 420_000)
+  : 420_000;
+
+/** Split speech at punctuation/word boundaries without dropping any response text. */
+export function splitSpeechText(text: string, maxChars = TTS_SEGMENT_MAX_CHARS): string[] {
+  const normalized = text.trim();
+  if (!normalized) return [];
+  const segments: string[] = [];
+  let remaining = normalized;
+
+  while (remaining.length > maxChars) {
+    const candidate = remaining.slice(0, maxChars + 1);
+    const boundaryMatches = [...candidate.matchAll(/[.!?؟،؛:\n]/g)];
+    const punctuationBoundary = boundaryMatches.at(-1)?.index;
+    const whitespaceBoundary = candidate.lastIndexOf(' ');
+    const boundary = Math.max(
+      typeof punctuationBoundary === 'number' ? punctuationBoundary + 1 : 0,
+      whitespaceBoundary,
+    );
+    const cutAt = boundary >= Math.floor(maxChars * 0.55) ? boundary : maxChars;
+    segments.push(remaining.slice(0, cutAt).trim());
+    remaining = remaining.slice(cutAt).trim();
+  }
+
+  if (remaining) segments.push(remaining);
+  return segments.filter(Boolean);
+}
+
+function encodePcm16Wav(parts: ParsedWav[]): ArrayBuffer {
+  if (!parts.length) return new ArrayBuffer(0);
+  const sampleRate = parts[0].sampleRate;
+  const totalSamples = parts.reduce((sum, part) => sum + part.pcm.length, 0);
+  const dataLength = totalSamples * 2;
+  const buffer = new ArrayBuffer(44 + dataLength);
+  const view = new DataView(buffer);
+  const bytes = new Uint8Array(buffer);
+  const writeFourCc = (offset: number, value: string) => {
+    for (let index = 0; index < 4; index += 1) bytes[offset + index] = value.charCodeAt(index);
+  };
+  writeFourCc(0, 'RIFF');
+  view.setUint32(4, 36 + dataLength, true);
+  writeFourCc(8, 'WAVE');
+  writeFourCc(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeFourCc(36, 'data');
+  view.setUint32(40, dataLength, true);
+
+  let offset = 44;
+  for (const part of parts) {
+    for (const sample of part.pcm) {
+      const clamped = Math.max(-1, Math.min(1, sample));
+      view.setInt16(offset, clamped < 0 ? clamped * 32768 : clamped * 32767, true);
+      offset += 2;
+    }
+  }
+  return buffer;
+}
+
 class CompanionVoiceService {
   private recognition: any = null;
   private isListening = false;
@@ -292,18 +361,8 @@ class CompanionVoiceService {
     }
   }
 
-  private quotaCooldownUntil = 0;
-
-  public isQuotaCoolingDown(): boolean {
-    return Date.now() < this.quotaCooldownUntil;
-  }
-
-  public resetQuotaCooldown(): void {
-    this.quotaCooldownUntil = 0;
-  }
-
   /**
-   * Requests Gemini TTS and plays physical audio while synchronizing lip visemes.
+   * Requests the server-routed local TTS engine and plays physical audio while synchronizing lip visemes.
    * If audio generation, decoding, or browser playback fails, stops immediately
    * without faking mouth movement or articulate gestures.
    */
@@ -332,13 +391,6 @@ class CompanionVoiceService {
       return;
     }
 
-    if (this.isQuotaCoolingDown()) {
-      handlers.onError?.('quota-exhausted');
-      handlers.onViseme(0);
-      handlers.onEnd();
-      return;
-    }
-
     const playbackId = ++this.playbackId;
     const isCurrentPlayback = () => this.playbackId === playbackId;
     const controller = new AbortController();
@@ -349,34 +401,33 @@ class CompanionVoiceService {
     const timeoutId = setTimeout(() => {
       timedOut = true;
       controller.abort();
-    }, 45_000);
+    }, TTS_TIMEOUT_MS);
 
     void (async () => {
       try {
-        // Kokoro-82M Voice: af_kore (matching Kore's warm, natural feminine timbre)
-        const voice = 'af_kore';
-
-        const response = await fetch('/api/tts', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            text: cleanText.slice(0, 4_000),
-            voice,
-            emotion: options.emotion || 'NEUTRAL',
-            adultContentConsent: options.adultContentConsent,
-          }),
-        });
+        const speechSegments = splitSpeechText(cleanText);
+        const responses: Response[] = [];
+        for (let batchStart = 0; batchStart < speechSegments.length; batchStart += 1) {
+          const batch = speechSegments.slice(batchStart, batchStart + 1);
+          const batchResponses = await Promise.all(batch.map((segment) => fetch('/api/tts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              text: segment,
+              emotion: options.emotion || 'NEUTRAL',
+              adultContentConsent: options.adultContentConsent,
+            }),
+          })));
+          responses.push(...batchResponses);
+          if (batchResponses.some((candidate) => !candidate.ok)) break;
+        }
+        const response = responses.find((candidate) => !candidate.ok) || responses[0];
 
         if (!response.ok) {
           if (!isCurrentPlayback()) return;
           const status = response.status;
-          if (status === 429) {
-            this.quotaCooldownUntil = Date.now() + 60_000;
-          }
-          const reason = status === 429
-            ? 'quota-exhausted'
-            : status === 403
+          const reason = status === 403
               ? 'consent-required'
               : status === 503
                 ? 'not-configured'
@@ -387,7 +438,21 @@ class CompanionVoiceService {
           return;
         }
 
-        const encodedAudio = await response.arrayBuffer();
+        const parsedParts: ParsedWav[] = [];
+        for (const candidate of responses) {
+          if (!candidate.ok) continue;
+          const candidateAudio = await candidate.arrayBuffer();
+          const parsedPart = parseWavPcm(candidateAudio);
+          if (!parsedPart) {
+            if (!isCurrentPlayback()) return;
+            handlers.onError?.('corrupted-audio');
+            handlers.onViseme(0);
+            handlers.onEnd();
+            return;
+          }
+          parsedParts.push(parsedPart);
+        }
+        const encodedAudio = encodePcm16Wav(parsedParts);
         if (!isCurrentPlayback()) return;
 
         const parsedWav = parseWavPcm(encodedAudio);
