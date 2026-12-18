@@ -17,6 +17,7 @@ const python = configuredPython || (fs.existsSync(DEFAULT_PYTHON) ? DEFAULT_PYTH
 const workerPath = path.resolve(ROOT, 'server/silma_worker.py');
 const refAudio = path.resolve(ROOT, 'server/assets/silma-ref-voice-commercial.wav');
 const runtimeCacheRoot = process.env.AETHER_RUNTIME_CACHE_DIR || '/tmp/aether-cache';
+const remoteServiceUrl = process.env.SILMA_SERVICE_URL?.trim().replace(/\/$/, '');
 
 type Pending = { resolve: (bytes: Uint8Array) => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
 let worker: ChildProcessWithoutNullStreams | null = null;
@@ -115,12 +116,38 @@ async function drain(): Promise<void> {
   worker.stdin.write(JSON.stringify({ id: item.id, text: item.text, seed: Number(process.env.SILMA_SEED || 424242) }) + '\n');
 }
 
-export async function warmSilmaTts(): Promise<void> { await ensureWorker(); }
+export async function warmSilmaTts(): Promise<void> {
+  if (remoteServiceUrl) {
+    const response = await fetch(`${remoteServiceUrl}/health`);
+    if (!response.ok) throw controlled(`Remote SILMA health check returned ${response.status}.`);
+    return;
+  }
+  await ensureWorker();
+}
+
+async function synthesizeRemoteSilma(text: string): Promise<Uint8Array> {
+  if (!remoteServiceUrl) throw controlled('SILMA_SERVICE_URL is not configured.');
+  const response = await fetch(`${remoteServiceUrl}/v1/tts`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'audio/wav' },
+    body: JSON.stringify({ text, seed: Number(process.env.SILMA_SEED || 424242), speed: 1.0 }),
+  });
+  if (!response.ok) {
+    const detail = (await response.text()).slice(0, 500);
+    throw controlled(`Remote SILMA service returned ${response.status}: ${detail}`);
+  }
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (!inspectWav(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer)) {
+    throw controlled('Remote SILMA service returned an invalid WAV.');
+  }
+  return bytes;
+}
 
 export async function synthesizeSilma(text: string): Promise<Uint8Array> {
   const clean = text.trim();
   if (!clean) throw controlled('Speech text is required.');
   if (clean.length > MAX_TEXT_LENGTH) throw controlled('Speech text exceeds SILMA per-request limit.');
+  if (remoteServiceUrl) return synthesizeRemoteSilma(clean);
   if (queue.length >= MAX_QUEUE) throw controlled('SILMA speech service is busy.');
   const id = randomUUID();
   const queuedAt = Date.now();
