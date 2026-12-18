@@ -11,3 +11,7 @@ coverage/
 .wrangler/
 .cache/
 /voices
+
+# Python runtime artifacts
+__pycache__/
+*.py[cod]
