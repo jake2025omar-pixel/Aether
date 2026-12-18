@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import base64
-import io
 import os
 import threading
+import tempfile
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -57,22 +57,25 @@ def synthesize(request: SynthesisRequest) -> Response:
         raise HTTPException(status_code=400, detail="Speech text is required.")
     try:
         with model_lock:
-            wav, sample_rate, _ = model.infer(
-                ref_file=str(REF_AUDIO),
-                ref_text="",
-                gen_text=text,
-                file_wave=None,
-                seed=request.seed,
-                speed=request.speed,
-                nfe_step=NFE_STEP,
-                force_tashkeel=True,
-                normalize_numbers=True,
-            )
-        import soundfile as sf
-        output = io.BytesIO()
-        sf.write(output, wav, sample_rate, format="WAV", subtype="PCM_16")
+            with tempfile.NamedTemporaryFile(prefix="aether-silma-", suffix=".wav", delete=False) as output_file:
+                output_path = Path(output_file.name)
+            try:
+                model.infer(
+                    ref_file=str(REF_AUDIO),
+                    ref_text="",
+                    gen_text=text,
+                    file_wave=str(output_path),
+                    seed=request.seed,
+                    speed=request.speed,
+                    nfe_step=NFE_STEP,
+                    force_tashkeel=True,
+                    normalize_numbers=True,
+                )
+                audio = output_path.read_bytes()
+            finally:
+                output_path.unlink(missing_ok=True)
         return Response(
-            content=output.getvalue(),
+            content=audio,
             media_type="audio/wav",
             headers={
                 "Cache-Control": "no-store",
