@@ -12,9 +12,11 @@ const REQUEST_TIMEOUT_MS = Number(process.env.SILMA_REQUEST_TIMEOUT_MS || 420_00
 const MAX_QUEUE = Number(process.env.SILMA_MAX_QUEUE || 8);
 const ROOT = process.cwd();
 const DEFAULT_PYTHON = '/home/ubuntu/miniforge3/envs/silma311/bin/python';
-const python = process.env.SILMA_PYTHON || (fs.existsSync(DEFAULT_PYTHON) ? DEFAULT_PYTHON : 'python3');
+const configuredPython = process.env.SILMA_PYTHON?.trim();
+const python = configuredPython || (fs.existsSync(DEFAULT_PYTHON) ? DEFAULT_PYTHON : 'python3');
 const workerPath = path.resolve(ROOT, 'server/silma_worker.py');
 const refAudio = path.resolve(ROOT, 'server/assets/silma-ref-voice-commercial.wav');
+const runtimeCacheRoot = process.env.AETHER_RUNTIME_CACHE_DIR || '/tmp/aether-cache';
 
 type Pending = { resolve: (bytes: Uint8Array) => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
 let worker: ChildProcessWithoutNullStreams | null = null;
@@ -74,6 +76,9 @@ async function ensureWorker(): Promise<void> {
         SILMA_DEVICE: process.env.SILMA_DEVICE || 'cpu',
         SILMA_TORCH_THREADS: process.env.SILMA_TORCH_THREADS || '1',
         SILMA_NFE_STEP: process.env.SILMA_NFE_STEP || '8',
+        HF_HOME: process.env.HF_HOME || path.join(runtimeCacheRoot, 'huggingface'),
+        HF_HUB_CACHE: process.env.HF_HUB_CACHE || path.join(runtimeCacheRoot, 'huggingface', 'hub'),
+        TRANSFORMERS_CACHE: process.env.TRANSFORMERS_CACHE || path.join(runtimeCacheRoot, 'huggingface', 'transformers'),
         OMP_NUM_THREADS: process.env.OMP_NUM_THREADS || '1',
         MKL_NUM_THREADS: process.env.MKL_NUM_THREADS || '1',
       },

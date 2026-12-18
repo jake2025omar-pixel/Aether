@@ -4,9 +4,17 @@ import crypto from 'crypto';
 import { KokoroTTS } from 'kokoro-js';
 import { inspectWav } from '../src/lib/audio/wav';
 
-const CACHE_DIR = path.resolve(process.cwd(), '.cache/kokoro_tts');
+// Enzonic runtime paths such as /var/task/node_modules are read-only.
+// Keep ephemeral model and response caches in the writable runtime directory.
+const RUNTIME_CACHE_ROOT = process.env.AETHER_RUNTIME_CACHE_DIR || '/tmp/aether-cache';
+const CACHE_DIR = path.join(RUNTIME_CACHE_ROOT, 'kokoro_tts');
+const HF_CACHE_DIR = path.join(RUNTIME_CACHE_ROOT, 'huggingface');
+process.env.HF_HOME ||= HF_CACHE_DIR;
+process.env.HF_HUB_CACHE ||= path.join(HF_CACHE_DIR, 'hub');
+process.env.TRANSFORMERS_CACHE ||= path.join(HF_CACHE_DIR, 'transformers');
 try {
-  if (!fs.existsSync(CACHE_DIR)) fs.mkdirSync(CACHE_DIR, { recursive: true });
+  fs.mkdirSync(CACHE_DIR, { recursive: true });
+  fs.mkdirSync(HF_CACHE_DIR, { recursive: true });
 } catch {
   // Disk cache is an optional optimization; synthesis must still work without it.
 }
